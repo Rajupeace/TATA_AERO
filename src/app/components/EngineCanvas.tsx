@@ -51,6 +51,70 @@ function smoothstep(t: number): number {
   return x * x * (3 - 2 * x);
 }
 
+function drawTechGrid(ctx: CanvasRenderingContext2D, cx: number, cy: number, w: number, h: number, progress: number, time: number) {
+  const gridAlpha = Math.max(0, Math.min(1, 0.22 - Math.abs(progress - 0.45) * 0.8));
+  if (gridAlpha < 0.04) return;
+
+  ctx.save();
+  ctx.globalAlpha = gridAlpha * (0.8 + 0.2 * Math.sin(time * 1.1));
+  ctx.strokeStyle = 'rgba(78, 146, 196, 0.16)';
+  ctx.lineWidth = 1;
+
+  const maxR = Math.min(w, h) * 0.43;
+  for (let i = 0; i < 5; i++) {
+    const radius = maxR * (0.28 + i * 0.12);
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  const lineCount = 8;
+  for (let i = 0; i < lineCount; i++) {
+    const angle = (i / lineCount) * Math.PI * 2 + time * 0.12;
+    const dx = Math.cos(angle);
+    const dy = Math.sin(angle);
+    const lineR = maxR * 0.75;
+    ctx.beginPath();
+    ctx.moveTo(cx - dx * lineR, cy - dy * lineR);
+    ctx.lineTo(cx + dx * lineR, cy + dy * lineR);
+    ctx.stroke();
+  }
+
+  const nodeCount = 6;
+  ctx.fillStyle = 'rgba(103, 178, 229, 0.72)';
+  for (let i = 0; i < nodeCount; i++) {
+    const a = (i / nodeCount) * Math.PI * 2 + Math.sin(time * 0.75 + i) * 0.12;
+    const r = maxR * (0.45 + 0.12 * Math.sin(time * 0.9 + i));
+    const x = cx + Math.cos(a) * r;
+    const y = cy + Math.sin(a) * r;
+    ctx.beginPath();
+    ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawScanBeams(ctx: CanvasRenderingContext2D, cx: number, cy: number, w: number, h: number, time: number) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const beamCount = 3;
+  for (let i = 0; i < beamCount; i++) {
+    const t = (time * 0.75 + i * 0.6) % Math.PI;
+    const alpha = 0.16 * (1 - Math.abs(Math.sin(t)));
+    const offset = Math.sin(time * 0.9 + i * 1.5) * 0.35;
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = `rgba(95, 180, 240, ${alpha})`;
+    ctx.lineWidth = 2;
+
+    ctx.beginPath();
+    ctx.moveTo(cx - w * 0.44, cy + offset * h * 0.24);
+    ctx.lineTo(cx + w * 0.44, cy - offset * h * 0.24);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 /** Cinematic zoom factor during transitions — zooms in as we go deeper into engine */
 function cinematicScale(p: number): number {
   // Base scale increases as we move from fan (front) to turbine (back)
@@ -74,7 +138,7 @@ function cinematicScale(p: number): number {
 interface Particle {
   x: number; y: number;
   vx: number; vy: number;
-  life: number; maxLife: number; size: number; warm: boolean;
+  life: number; maxLife: number; size: number; warm: boolean; z: number;
 }
 
 /* ══════════════════════════════════════════════════════
@@ -363,10 +427,13 @@ function drawCombustion(
     flamG.addColorStop(0.22, `rgba(255, 148, 28,  ${0.72 * pulse})`);
     flamG.addColorStop(0.55, `rgba(218, 68,  5,   ${0.50 * pulse})`);
     flamG.addColorStop(1,    'rgba(0,0,0,0)');
+    ctx.shadowBlur = 25 * pulse * alpha;
+    ctx.shadowColor = `rgba(255, 140, 20, ${pulse * alpha})`;
     ctx.fillStyle = flamG;
     ctx.beginPath();
     ctx.arc(ccx, ccy, canSize, 0, Math.PI * 2);
     ctx.fill();
+    ctx.shadowBlur = 0; // reset bloom
 
     const na  = ((c + 1) / numCans) * Math.PI * 2 - Math.PI * 0.5;
     const ncx = cx + Math.cos(na) * canRing;
@@ -399,10 +466,13 @@ function drawCombustion(
   const shaft = ctx.createRadialGradient(cx, cy, 0, cx, cy, innerR * 0.55);
   shaft.addColorStop(0, `rgba(255, 195, 72, ${0.42 + Math.sin(time * 5.5) * 0.08})`);
   shaft.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.shadowBlur = 30 * alpha;
+  ctx.shadowColor = `rgba(255, 150, 40, ${alpha})`;
   ctx.fillStyle = shaft;
   ctx.beginPath();
   ctx.arc(cx, cy, innerR * 0.55, 0, Math.PI * 2);
   ctx.fill();
+  ctx.shadowBlur = 0;
 
   ctx.globalAlpha = 1;
 }
@@ -505,9 +575,12 @@ function drawTurbine(
     const wA  = (1 - wv) * 0.28 * fade;
     ctx.beginPath();
     ctx.arc(cx, cy, wR, 0, Math.PI * 2);
+    ctx.shadowBlur = 15 * wA;
+    ctx.shadowColor = `rgba(72, 155, 215, 1)`;
     ctx.strokeStyle = `rgba(72, 155, 215, ${wA})`;
     ctx.lineWidth   = 3.5;
     ctx.stroke();
+    ctx.shadowBlur = 0;
   }
 
   // Directional exhaust plume
@@ -546,6 +619,14 @@ export default function EngineCanvas({ scrollProgressRef }: Props) {
     // Smoothed progress for extra silky interpolation within the canvas
     let smoothProgress = 0;
 
+    let mouseX = 0, mouseY = 0;
+    let targetMouseX = 0, targetMouseY = 0;
+    const handleMouseMove = (e: MouseEvent) => {
+      targetMouseX = (e.clientX / window.innerWidth) * 2 - 1;
+      targetMouseY = (e.clientY / window.innerHeight) * 2 - 1;
+    };
+    window.addEventListener('mousemove', handleMouseMove);
+
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width  = window.innerWidth * dpr;
@@ -557,16 +638,16 @@ export default function EngineCanvas({ scrollProgressRef }: Props) {
     resize();
     window.addEventListener('resize', resize);
 
-    const spawnParticle = (cx: number, cy: number, warm: boolean) => {
-      if (particles.length >= 18) return;
+    const spawnParticle = (cx: number, cy: number, warm: boolean, z: number) => {
+      if (particles.length >= 45) return;
       const a = Math.random() * Math.PI * 2;
-      const s = Math.random() * 2.5 + 1.2;
+      const s = Math.random() * 4.5 + 1.5;
       particles.push({
-        x: cx + (Math.random() - 0.5) * 28,
-        y: cy + (Math.random() - 0.5) * 28,
+        x: cx + (Math.random() - 0.5) * 50,
+        y: cy + (Math.random() - 0.5) * 50,
         vx: Math.cos(a) * s,
-        vy: Math.sin(a) * s - (warm ? 1.0 : 0.2),
-        life: 1, maxLife: 1, size: Math.random() * 6 + 2, warm,
+        vy: Math.sin(a) * s - (warm ? 1.5 : 0.5),
+        life: 1, maxLife: 1, size: Math.random() * 8 + 3, warm, z,
       });
     };
 
@@ -599,32 +680,50 @@ export default function EngineCanvas({ scrollProgressRef }: Props) {
       const combA = phaseAlpha(progress, PHASES.combustion);
       const turbA = phaseAlpha(progress, PHASES.turbine);
 
-      // ── Cinematic zoom transform ──
+      // ── Cinematic zoom transform & 3D Parallax ──
+      mouseX += (targetMouseX - mouseX) * dt * 4;
+      mouseY += (targetMouseY - mouseY) * dt * 4;
+      const px = mouseX * 55;
+      const py = mouseY * 55;
+
       const scale = cinematicScale(progress);
       ctx.save();
       ctx.translate(cx, cy);
       ctx.scale(scale, scale);
       ctx.translate(-cx, -cy);
 
-      // ── Draw phases with cross-fade alphas ──
-      // Each draw function now receives an alpha for smooth blending
+      drawTechGrid(ctx, cx, cy, W, H, progress, time);
+      drawScanBeams(ctx, cx, cy, W, H, time);
+
+      // ── Draw phases with cross-fade alphas & 3D parallax depth ──
       if (fanA > 0.001) {
+        ctx.save();
+        ctx.translate(px * -1.2, py * -1.2); // Front layer moves opposite
         drawFan(ctx, cx, cy, W, H, time, fanA);
+        ctx.restore();
       }
       if (compA > 0.001) {
-        // Compute local phase progress for internal animations
+        ctx.save();
+        ctx.translate(px * -0.4, py * -0.4); // Mid-front layer
         const localP = Math.max(0, Math.min(1, (progress - PHASES.compressor.start) / (PHASES.compressor.end - PHASES.compressor.start)));
         drawCompressor(ctx, cx, cy, W, H, localP, time, compA);
+        ctx.restore();
       }
       if (combA > 0.001) {
+        ctx.save();
+        ctx.translate(px * 0.4, py * 0.4); // Mid-back layer
         const localP = Math.max(0, Math.min(1, (progress - PHASES.combustion.start) / (PHASES.combustion.end - PHASES.combustion.start)));
-        if (Math.random() < 0.18 * combA) spawnParticle(cx, cy, true);
+        if (Math.random() < 0.25 * combA) spawnParticle(cx, cy, true, 0.4);
         drawCombustion(ctx, cx, cy, W, H, localP, time, combA);
+        ctx.restore();
       }
       if (turbA > 0.001) {
+        ctx.save();
+        ctx.translate(px * 1.2, py * 1.2); // Back layer moves with mouse
         const localP = Math.max(0, Math.min(1, (progress - PHASES.turbine.start) / (PHASES.turbine.end - PHASES.turbine.start)));
-        if (Math.random() < 0.22 * turbA) spawnParticle(cx, cy, false);
+        if (Math.random() < 0.35 * turbA) spawnParticle(cx, cy, false, 1.2);
         drawTurbine(ctx, cx, cy, W, H, localP, time, turbA);
+        ctx.restore();
       }
 
       ctx.restore(); // undo cinematic zoom
@@ -647,13 +746,21 @@ export default function EngineCanvas({ scrollProgressRef }: Props) {
             ? lifeRatio / 0.3
             : 1;
 
-        ctx.globalAlpha = particleAlpha * 0.52;
-        ctx.fillStyle   = par.warm
+        ctx.globalAlpha = particleAlpha * 0.75;
+        const colorStr = par.warm
           ? `hsl(${22 + Math.random() * 28}, 100%, ${52 + (1 - lifeRatio) * 22}%)`
-          : `rgba(72, 162, 218, 0.85)`;
+          : `rgba(72, 162, 218, 0.95)`;
+        ctx.fillStyle = colorStr;
+
+        ctx.shadowBlur = par.warm ? 18 : 12;
+        ctx.shadowColor = colorStr;
+
         ctx.beginPath();
-        ctx.arc(par.x, par.y, par.size, 0, Math.PI * 2);
+        // apply parallax to particles based on their z-depth
+        ctx.arc(par.x + px * par.z, par.y + py * par.z, par.size, 0, Math.PI * 2);
         ctx.fill();
+
+        ctx.shadowBlur = 0;
         ctx.globalAlpha = 1;
       }
     };
@@ -662,6 +769,7 @@ export default function EngineCanvas({ scrollProgressRef }: Props) {
     return () => {
       cancelAnimationFrame(raf);
       window.removeEventListener('resize', resize);
+      window.removeEventListener('mousemove', handleMouseMove);
     };
   }, []);
 
